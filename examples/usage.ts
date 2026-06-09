@@ -1,34 +1,41 @@
 import {
   dataAuthSDK,
+  mockStore,
+  RunMode,
   ApplyAuthResult,
   QuotaInfo,
   InvokeResult,
   PaginatedResult,
-  CallSummary
+  CallSummary,
+  SummaryFilter
 } from '../src';
 
-async function main() {
-  console.log('=== 数据要素授权调用 SDK 使用示例 ===\n');
+async function demoMockMode() {
+  console.log('========== Mock 模式演示 ==========\n');
 
   dataAuthSDK.init({
     baseUrl: 'https://api.data-auth.com',
     appId: 'your-app-id',
     appSecret: 'your-app-secret',
     timeout: 30000,
-    debug: true
+    debug: false,
+    mode: RunMode.MOCK,
+    mockConfig: {
+      defaultTotalQuota: 5,
+      autoApprove: true,
+      approvalDelayMs: 50,
+      mockDelayMs: 50
+    }
   });
 
-  console.log('1. SDK 初始化完成\n');
+  console.log('当前运行模式:', dataAuthSDK.getMode());
+  console.log();
 
-  console.log('2. 申请授权...');
+  console.log('1. 申请授权...');
   const authResult = await dataAuthSDK.applyAuth({
     productCode: 'DATA_PRODUCT_001',
     purpose: '用户风险评估分析',
-    validityDays: 30,
-    extra: {
-      businessLine: 'credit',
-      department: 'risk'
-    }
+    validityDays: 30
   });
 
   if (!authResult.success) {
@@ -39,111 +46,140 @@ async function main() {
   const authData: ApplyAuthResult = authResult.data;
   console.log('授权申请结果:');
   console.log('  - 授权ID:', authData.authId);
-  console.log('  - 产品编号:', authData.productCode);
   console.log('  - 审批状态:', authData.status);
-  console.log('  - 授权有效期至:', authData.expireTime);
-  console.log('  - 消息:', authData.message);
+  console.log('  - 有效期至:', authData.expireTime);
   console.log();
 
-  console.log('3. 查询额度...');
-  const quotaResult = await dataAuthSDK.queryQuota(authData.authId, authData.productCode);
-  if (!quotaResult.success) {
-    console.error('查询额度失败:', quotaResult.error);
-    return;
+  console.log('2. 查询初始额度...');
+  const quota1 = await dataAuthSDK.queryQuota(authData.authId, authData.productCode);
+  if (quota1.success) {
+    console.log('  总额度:', quota1.data.totalQuota,
+      '已使用:', quota1.data.usedQuota,
+      '剩余:', quota1.data.remainingQuota);
   }
-
-  const quotaData: QuotaInfo = quotaResult.data;
-  console.log('额度信息:');
-  console.log('  - 总额度:', quotaData.totalQuota);
-  console.log('  - 已使用:', quotaData.usedQuota);
-  console.log('  - 剩余额度:', quotaData.remainingQuota);
-  console.log('  - 过期时间:', quotaData.expireTime);
   console.log();
 
-  console.log('4. 校验凭证...');
-  const validResult = await dataAuthSDK.validateCredential(authData.authId, authData.productCode);
-  if (!validResult.success) {
-    console.error('校验凭证失败:', validResult.error);
-    return;
-  }
-
-  console.log('凭证校验结果:');
-  console.log('  - 是否有效:', validResult.data.valid);
-  console.log('  - 状态:', validResult.data.status);
-  console.log('  - 消息:', validResult.data.message);
-  console.log();
-
-  console.log('5. 发起调用...');
-  const bizSerial = dataAuthSDK.generateBizSerial();
-  console.log('生成业务流水号:', bizSerial);
-
-  const invokeResult = await dataAuthSDK.invoke({
-    productCode: authData.productCode,
-    authId: authData.authId,
-    bizSerial,
-    requestParams: {
-      queryType: 'batch',
-      conditions: {
-        region: 'beijing',
-        minAge: 18,
-        maxAge: 60
+  console.log('3. 连续调用3次，观察额度变化...');
+  const requestIds: string[] = [];
+  for (let i = 0; i < 3; i++) {
+    const result = await dataAuthSDK.invoke({
+      productCode: authData.productCode,
+      authId: authData.authId,
+      requestParams: { page: i + 1 }
+    });
+    if (result.success) {
+      requestIds.push(result.data.requestId);
+      const quota = await dataAuthSDK.queryQuota(authData.authId, authData.productCode);
+      if (quota.success) {
+        console.log(`  第${i + 1}次调用后 - 剩余额度: ${quota.data.remainingQuota}`);
       }
     }
-  });
-
-  if (!invokeResult.success) {
-    console.error('发起调用失败:', invokeResult.error);
-    return;
   }
-
-  const invokeData: InvokeResult = invokeResult.data;
-  console.log('调用结果:');
-  console.log('  - 请求ID:', invokeData.requestId);
-  console.log('  - 业务流水号:', invokeData.bizSerial);
-  console.log('  - 返回数据条数:', invokeData.data.total);
   console.log();
 
-  console.log('脱敏字段说明:');
-  invokeData.maskedFields.forEach(field => {
-    console.log(`  - ${field.fieldName}: ${field.description} (${field.maskRule})`);
-  });
-  console.log();
-
-  console.log('6. 分页读取结果...');
-  const page1Result = await dataAuthSDK.readResult({
-    requestId: invokeData.requestId,
-    page: 1,
-    pageSize: 10
-  });
-
-  if (!page1Result.success) {
-    console.error('读取结果失败:', page1Result.error);
-    return;
+  console.log('4. 验证额度用尽时拦截...');
+  for (let i = 0; i < 3; i++) {
+    const result = await dataAuthSDK.invoke({
+      productCode: authData.productCode,
+      authId: authData.authId,
+      requestParams: {}
+    });
+    if (!result.success) {
+      console.log(`  第${4 + i}次调用被拦截: ${result.error.message}`);
+      break;
+    }
   }
-
-  const page1Data: PaginatedResult = page1Result.data;
-  console.log('第1页结果:');
-  console.log('  - 当前页:', page1Data.page);
-  console.log('  - 每页条数:', page1Data.pageSize);
-  console.log('  - 总条数:', page1Data.total);
-  console.log('  - 总页数:', page1Data.totalPages);
-  console.log('  - 当前页数据:');
-  page1Data.list.slice(0, 3).forEach((item: any, index: number) => {
-    console.log(`    ${index + 1}. ID: ${item.id}, 姓名: ${item.name}, 手机: ${item.phone}`);
-  });
-  console.log('  ... 共', page1Data.list.length, '条数据');
   console.log();
 
-  console.log('7. 查看调用摘要记录...');
-  const summaries: CallSummary[] = dataAuthSDK.getCallSummaries();
-  console.log('共记录', summaries.length, '次调用:');
-  summaries.forEach((summary, index) => {
-    console.log(`  ${index + 1}. [${summary.invokeTime}] ${summary.bizSerial}`);
-    console.log(`     产品: ${summary.productCode || '-'}, 成功: ${summary.success}, 耗时: ${summary.costTime}ms`);
+  console.log('5. 按 requestId 分页读取同一份结果...');
+  if (requestIds.length > 0) {
+    const reqId = requestIds[0];
+    console.log('  使用 requestId:', reqId);
+
+    const page1 = await dataAuthSDK.readResult({ requestId: reqId, page: 1, pageSize: 50 });
+    if (page1.success) {
+      console.log(`  第1页: ${page1.data.list.length} 条, 总条数: ${page1.data.total}, 总页数: ${page1.data.totalPages}`);
+      console.log(`  第1页首条ID: ${page1.data.list[0]?.id}`);
+    }
+
+    const page2 = await dataAuthSDK.readResult({ requestId: reqId, page: 2, pageSize: 50 });
+    if (page2.success) {
+      console.log(`  第2页: ${page2.data.list.length} 条`);
+      console.log(`  第2页首条ID: ${page2.data.list[0]?.id} (与第1页不同，证明是同一份数据)`);
+    }
+
+    const page4 = await dataAuthSDK.readResult({ requestId: reqId, page: 4, pageSize: 50 });
+    if (page4.success) {
+      console.log(`  第4页(越界): ${page4.data.list.length} 条, 总页数: ${page4.data.totalPages}`);
+      console.log(`  页码越界时返回空列表，但分页信息正确`);
+    }
+  }
+  console.log();
+
+  console.log('6. 调用摘要筛选和导出...');
+  const filter: SummaryFilter = {
+    productCode: 'DATA_PRODUCT_001',
+    success: true,
+    limit: 3
+  };
+
+  const filtered = dataAuthSDK.filterSummaries(filter);
+  console.log('  总调用次数:', filtered.total);
+  console.log('  筛选后数量:', filtered.filtered);
+  console.log('  本次返回:', filtered.summaries.length);
+
+  const exportResult = dataAuthSDK.exportSummaries({});
+  console.log('  导出摘要总数:', exportResult.total);
+  console.log('  导出时间:', exportResult.exportedAt);
+  console.log();
+
+  console.log('7. 查看 Mock 存储中的数据...');
+  const authRecords = mockStore.getAllAuthRecords();
+  const resultRecords = mockStore.getAllResultRecords();
+  console.log('  授权记录数:', authRecords.length);
+  console.log('  结果记录数:', resultRecords.length);
+  authRecords.forEach(r => {
+    console.log(`  授权 ${r.authId}: 已用 ${r.usedQuota}/${r.totalQuota}, 状态 ${r.status}`);
   });
   console.log();
 
-  console.log('=== SDK 使用演示完成 ===');
+  console.log('========== Mock 模式演示完成 ==========\n');
+}
+
+async function demoRealMode() {
+  console.log('========== Real 模式说明 ==========\n');
+  console.log('切换到真实接口模式:');
+  console.log('  dataAuthSDK.setMode(RunMode.REAL);');
+  console.log('  或在 init 时配置 mode: RunMode.REAL');
+  console.log();
+  console.log('真实模式特点:');
+  console.log('  - 所有请求走配置的 baseUrl');
+  console.log('  - 自动添加签名头: X-App-Id, X-App-Secret');
+  console.log('  - 支持超时配置，超时返回 TIMEOUT_ERROR');
+  console.log('  - 网络异常返回 NETWORK_ERROR');
+  console.log('  - HTTP 状态码异常返回 HTTP_ERROR');
+  console.log('  - 统一错误格式，包含 requestId 和 bizSerial');
+  console.log();
+  console.log('错误码说明:');
+  console.log('  1001 - 参数无效');
+  console.log('  1002 - 授权过期');
+  console.log('  1003 - 额度不足');
+  console.log('  1004 - 凭证无效');
+  console.log('  2001 - 接口错误');
+  console.log('  2002 - 网络错误');
+  console.log('  2003 - 请求超时');
+  console.log('  2004 - HTTP 状态异常');
+  console.log();
+  console.log('========== Real 模式说明完成 ==========\n');
+}
+
+async function main() {
+  console.log('\n=== 数据要素授权调用 SDK 完整演示 ===\n');
+
+  await demoMockMode();
+  await demoRealMode();
+
+  console.log('=== 演示完成 ===');
 }
 
 main().catch(console.error);

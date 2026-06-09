@@ -1,4 +1,4 @@
-import { SDKConfig } from './types';
+import { SDKConfig, RunMode, MockConfig } from './types';
 
 class ConfigManager {
   private config: SDKConfig | null = null;
@@ -14,10 +14,22 @@ class ConfigManager {
   }
 
   init(config: SDKConfig): void {
+    const defaultMockConfig: MockConfig = {
+      defaultTotalQuota: 1000,
+      autoApprove: true,
+      approvalDelayMs: 100,
+      mockDelayMs: 100
+    };
+
     this.config = {
       timeout: 30000,
       debug: false,
-      ...config
+      mode: RunMode.MOCK,
+      ...config,
+      mockConfig: {
+        ...defaultMockConfig,
+        ...config.mockConfig
+      }
     };
   }
 
@@ -28,9 +40,31 @@ class ConfigManager {
     return this.config;
   }
 
+  getMode(): RunMode {
+    return this.getConfig().mode || RunMode.MOCK;
+  }
+
+  setMode(mode: RunMode): void {
+    if (this.config) {
+      this.config.mode = mode;
+    }
+  }
+
+  getMockConfig(): MockConfig {
+    const config = this.getConfig();
+    return config.mockConfig || {};
+  }
+
   update(config: Partial<SDKConfig>): void {
     if (this.config) {
-      this.config = { ...this.config, ...config };
+      this.config = {
+        ...this.config,
+        ...config,
+        mockConfig: {
+          ...this.config.mockConfig,
+          ...config.mockConfig
+        }
+      };
     }
   }
 

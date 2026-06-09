@@ -1,4 +1,4 @@
-import { ErrorCode, SDKErrorInfo } from './types';
+import { ErrorCode, SDKErrorInfo, CallSummary, SummaryFilter, SummaryExportResult } from './types';
 
 export function generateBizSerial(): string {
   const timestamp = Date.now().toString();
@@ -8,6 +8,10 @@ export function generateBizSerial(): string {
 
 export function generateRequestId(): string {
   return `REQ${Date.now()}${Math.random().toString(36).substring(2, 8)}`;
+}
+
+export function generateAuthId(): string {
+  return `AUTH${Date.now()}${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
 }
 
 export function validateRequiredParams(
@@ -68,4 +72,91 @@ export function maskValue(value: string, type: string): string {
     default:
       return '*'.repeat(Math.min(value.length, 6));
   }
+}
+
+export function filterSummaries(
+  summaries: CallSummary[],
+  filter: SummaryFilter
+): CallSummary[] {
+  return summaries.filter(summary => {
+    if (filter.productCode && summary.productCode !== filter.productCode) {
+      return false;
+    }
+    if (filter.authId && summary.authId !== filter.authId) {
+      return false;
+    }
+    if (filter.bizSerial && summary.bizSerial !== filter.bizSerial) {
+      return false;
+    }
+    if (filter.success !== undefined && summary.success !== filter.success) {
+      return false;
+    }
+    if (filter.startTime && summary.invokeTime < filter.startTime) {
+      return false;
+    }
+    if (filter.endTime && summary.invokeTime > filter.endTime) {
+      return false;
+    }
+    return true;
+  });
+}
+
+export function paginateSummaries(
+  summaries: CallSummary[],
+  filter: SummaryFilter
+): { total: number; filtered: number; summaries: CallSummary[] } {
+  const filtered = filterSummaries(summaries, filter);
+  const offset = filter.offset || 0;
+  const limit = filter.limit || filtered.length;
+  const paginated = filtered.slice(offset, offset + limit);
+
+  return {
+    total: summaries.length,
+    filtered: filtered.length,
+    summaries: paginated
+  };
+}
+
+export function exportSummaries(
+  summaries: CallSummary[],
+  filter: SummaryFilter
+): SummaryExportResult {
+  const result = paginateSummaries(summaries, filter);
+  return {
+    ...result,
+    exportedAt: formatDate(new Date())
+  };
+}
+
+export function exportSummariesAsJSON(
+  summaries: CallSummary[],
+  filter: SummaryFilter
+): string {
+  const result = exportSummaries(summaries, filter);
+  return JSON.stringify(result, null, 2);
+}
+
+export function exportSummariesAsCSV(
+  summaries: CallSummary[],
+  filter: SummaryFilter
+): string {
+  const result = paginateSummaries(summaries, filter);
+  const headers = ['业务流水号', '产品编号', '授权ID', '调用时间', '是否成功', '耗时(ms)', '响应码', '响应消息'];
+  const rows = result.summaries.map(s => [
+    s.bizSerial,
+    s.productCode,
+    s.authId,
+    s.invokeTime,
+    s.success ? '是' : '否',
+    s.costTime,
+    s.responseCode,
+    s.responseMessage || ''
+  ]);
+
+  const csv = [
+    headers.join(','),
+    ...rows.map(row => row.map(cell => `"${String(cell).replace(/"/g, '""')}"`).join(','))
+  ].join('\n');
+
+  return csv;
 }
