@@ -88,6 +88,9 @@ export function filterSummaries(
     if (filter.bizSerial && summary.bizSerial !== filter.bizSerial) {
       return false;
     }
+    if (filter.requestId && summary.requestId !== filter.requestId) {
+      return false;
+    }
     if (filter.success !== undefined && summary.success !== filter.success) {
       return false;
     }
@@ -101,11 +104,33 @@ export function filterSummaries(
   });
 }
 
+export function sortSummaries(
+  summaries: CallSummary[],
+  sortBy?: 'invokeTime',
+  sortOrder?: 'asc' | 'desc'
+): CallSummary[] {
+  const sortField = sortBy || 'invokeTime';
+  const order = sortOrder || 'desc';
+
+  return [...summaries].sort((a, b) => {
+    const aVal = a[sortField];
+    const bVal = b[sortField];
+
+    if (order === 'desc') {
+      return bVal > aVal ? 1 : bVal < aVal ? -1 : 0;
+    } else {
+      return aVal > bVal ? 1 : aVal < bVal ? -1 : 0;
+    }
+  });
+}
+
 export function paginateSummaries(
   summaries: CallSummary[],
   filter: SummaryFilter
 ): { total: number; filtered: number; summaries: CallSummary[] } {
-  const filtered = filterSummaries(summaries, filter);
+  let filtered = filterSummaries(summaries, filter);
+  filtered = sortSummaries(filtered, filter.sortBy, filter.sortOrder);
+
   const offset = filter.offset || 0;
   const limit = filter.limit || filtered.length;
   const paginated = filtered.slice(offset, offset + limit);
@@ -122,9 +147,22 @@ export function exportSummaries(
   filter: SummaryFilter
 ): SummaryExportResult {
   const result = paginateSummaries(summaries, filter);
+  const sortBy = filter.sortBy || 'invokeTime';
+  const sortOrder = filter.sortOrder || 'desc';
+
   return {
-    ...result,
-    exportedAt: formatDate(new Date())
+    total: result.total,
+    filtered: result.filtered,
+    limit: filter.limit || result.filtered,
+    offset: filter.offset || 0,
+    sortBy,
+    sortOrder,
+    summaries: result.summaries,
+    exportedAt: formatDate(new Date()),
+    timeRange: {
+      startTime: filter.startTime,
+      endTime: filter.endTime
+    }
   };
 }
 
@@ -141,16 +179,18 @@ export function exportSummariesAsCSV(
   filter: SummaryFilter
 ): string {
   const result = paginateSummaries(summaries, filter);
-  const headers = ['业务流水号', '产品编号', '授权ID', '调用时间', '是否成功', '耗时(ms)', '响应码', '响应消息'];
+  const headers = ['业务流水号', '请求ID', '产品编号', '授权ID', '调用时间', '是否成功', '耗时(ms)', '响应码', '响应消息', '重试次数'];
   const rows = result.summaries.map(s => [
     s.bizSerial,
+    s.requestId,
     s.productCode,
     s.authId,
     s.invokeTime,
     s.success ? '是' : '否',
     s.costTime,
     s.responseCode,
-    s.responseMessage || ''
+    s.responseMessage || '',
+    s.retryCount || 0
   ]);
 
   const csv = [
@@ -159,4 +199,8 @@ export function exportSummariesAsCSV(
   ].join('\n');
 
   return csv;
+}
+
+export function sleep(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms));
 }

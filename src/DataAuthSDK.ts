@@ -7,6 +7,10 @@ import {
   SDKConfig,
   ApplyAuthParams,
   ApplyAuthResult,
+  RenewAuthParams,
+  RenewAuthResult,
+  RevokeAuthParams,
+  RevokeAuthResult,
   QuotaInfo,
   CredentialValidResult,
   InvokeParams,
@@ -17,7 +21,10 @@ import {
   SDKResponse,
   MaskedFieldInfo,
   SummaryFilter,
-  SummaryExportResult
+  SummaryExportResult,
+  ProductFieldConfig,
+  FieldInfo,
+  RetryConfig
 } from './types';
 import {
   generateBizSerial,
@@ -31,7 +38,8 @@ import {
   paginateSummaries,
   exportSummaries,
   exportSummariesAsJSON,
-  exportSummariesAsCSV
+  exportSummariesAsCSV,
+  sleep
 } from './utils';
 
 class DataAuthSDK {
@@ -45,6 +53,12 @@ class DataAuthSDK {
     configManager.init(config);
     mockStore.clear();
     this.clearCallSummaries();
+
+    if (config.mockConfig?.productFieldConfigs) {
+      for (const productCode of Object.keys(config.mockConfig.productFieldConfigs)) {
+        mockStore.setProductFieldConfig(config.mockConfig.productFieldConfigs[productCode]);
+      }
+    }
   }
 
   updateConfig(config: Partial<SDKConfig>): void {
@@ -61,6 +75,210 @@ class DataAuthSDK {
 
   clearMockData(): void {
     mockStore.clear();
+  }
+
+  setProductFieldConfig(config: ProductFieldConfig): void {
+    mockStore.setProductFieldConfig(config);
+  }
+
+  getProductFieldConfig(productCode: string): ProductFieldConfig | undefined {
+    return mockStore.getProductFieldConfig(productCode);
+  }
+
+  async renewAuth(params: RenewAuthParams): Promise<SDKResponse<RenewAuthResult>> {
+    const startTime = Date.now();
+    const bizSerial = generateBizSerial();
+    const requestId = generateRequestId();
+
+    try {
+      const { valid, missingFields } = validateRequiredParams(params, ['authId', 'extendDays']);
+      if (!valid) {
+        return {
+          success: false,
+          error: buildError(
+            ErrorCode.PARAM_INVALID,
+            `续期参数缺失: ${missingFields.join(', ')}`,
+            requestId,
+            bizSerial
+          )
+        };
+      }
+
+      if (params.extendDays <= 0) {
+        return {
+          success: false,
+          error: buildError(
+            ErrorCode.PARAM_INVALID,
+            '续期天数必须大于0',
+            requestId,
+            bizSerial
+          )
+        };
+      }
+
+      const mode = configManager.getMode();
+      let result: RenewAuthResult;
+
+      if (mode === RunMode.REAL) {
+        result = await this.realRequest<RenewAuthResult>(
+          '/api/auth/renew',
+          {
+            method: 'POST',
+            body: JSON.stringify({ ...params, bizSerial, requestId })
+          },
+          requestId,
+          bizSerial
+        );
+      } else {
+        result = await this.mockRenewAuth(params);
+      }
+
+      this.recordCallSummary({
+        bizSerial,
+        requestId,
+        productCode: result.productCode,
+        authId: params.authId,
+        invokeTime: formatDate(new Date()),
+        success: true,
+        costTime: Date.now() - startTime,
+        responseCode: ErrorCode.SUCCESS
+      });
+
+      return { success: true, data: result };
+    } catch (error) {
+      const errorInfo = this.handleError(error, requestId, bizSerial);
+      this.recordCallSummary({
+        bizSerial,
+        requestId,
+        productCode: '',
+        authId: params.authId,
+        invokeTime: formatDate(new Date()),
+        success: false,
+        costTime: Date.now() - startTime,
+        responseCode: errorInfo.code,
+        responseMessage: errorInfo.message
+      });
+      return { success: false, error: errorInfo };
+    }
+  }
+
+  private async mockRenewAuth(params: RenewAuthParams): Promise<RenewAuthResult> {
+    const mockConfig = configManager.getMockConfig();
+    await sleep(mockConfig.mockDelayMs || 100);
+
+    const record = mockStore.getAuthRecord(params.authId);
+    if (!record) {
+      throw new Error(`授权记录不存在: ${params.authId}`);
+    }
+
+    if (record.status === ApprovalStatus.REVOKED) {
+      throw new Error('已撤销的授权无法续期');
+    }
+
+    const previousExpireTime = record.expireTime;
+    const updatedRecord = mockStore.renewAuth(params.authId, params.extendDays, params.reason);
+
+    if (!updatedRecord) {
+      throw new Error('续期失败');
+    }
+
+    return {
+      authId: params.authId,
+      productCode: updatedRecord.productCode,
+      status: updatedRecord.status,
+      previousExpireTime,
+      newExpireTime: updatedRecord.expireTime,
+      validityDays: updatedRecord.validityDays,
+      message: `授权续期成功，延长 ${params.extendDays} 天`
+    };
+  }
+
+  async revokeAuth(params: RevokeAuthParams): Promise<SDKResponse<RevokeAuthResult>> {
+    const startTime = Date.now();
+    const bizSerial = generateBizSerial();
+    const requestId = generateRequestId();
+
+    try {
+      const { valid, missingFields } = validateRequiredParams(params, ['authId']);
+      if (!valid) {
+        return {
+          success: false,
+          error: buildError(
+            ErrorCode.PARAM_INVALID,
+            `撤销参数缺失: ${missingFields.join(', ')}`,
+            requestId,
+            bizSerial
+          )
+        };
+      }
+
+      const mode = configManager.getMode();
+      let result: RevokeAuthResult;
+
+      if (mode === RunMode.REAL) {
+        result = await this.realRequest<RevokeAuthResult>(
+          '/api/auth/revoke',
+          {
+            method: 'POST',
+            body: JSON.stringify({ ...params, bizSerial, requestId })
+          },
+          requestId,
+          bizSerial
+        );
+      } else {
+        result = await this.mockRevokeAuth(params);
+      }
+
+      this.recordCallSummary({
+        bizSerial,
+        requestId,
+        productCode: result.productCode,
+        authId: params.authId,
+        invokeTime: formatDate(new Date()),
+        success: true,
+        costTime: Date.now() - startTime,
+        responseCode: ErrorCode.SUCCESS
+      });
+
+      return { success: true, data: result };
+    } catch (error) {
+      const errorInfo = this.handleError(error, requestId, bizSerial);
+      this.recordCallSummary({
+        bizSerial,
+        requestId,
+        productCode: '',
+        authId: params.authId,
+        invokeTime: formatDate(new Date()),
+        success: false,
+        costTime: Date.now() - startTime,
+        responseCode: errorInfo.code,
+        responseMessage: errorInfo.message
+      });
+      return { success: false, error: errorInfo };
+    }
+  }
+
+  private async mockRevokeAuth(params: RevokeAuthParams): Promise<RevokeAuthResult> {
+    const mockConfig = configManager.getMockConfig();
+    await sleep(mockConfig.mockDelayMs || 100);
+
+    const record = mockStore.getAuthRecord(params.authId);
+    if (!record) {
+      throw new Error(`授权记录不存在: ${params.authId}`);
+    }
+
+    const updatedRecord = mockStore.revokeAuth(params.authId, params.reason);
+    if (!updatedRecord) {
+      throw new Error('撤销失败');
+    }
+
+    return {
+      authId: params.authId,
+      productCode: updatedRecord.productCode,
+      status: updatedRecord.status,
+      revokeTime: updatedRecord.revokeTime!,
+      message: '授权已撤销'
+    };
   }
 
   async applyAuth(params: ApplyAuthParams): Promise<SDKResponse<ApplyAuthResult>> {
@@ -120,6 +338,7 @@ class DataAuthSDK {
 
       this.recordCallSummary({
         bizSerial,
+        requestId,
         productCode: params.productCode,
         authId: result.authId,
         invokeTime: formatDate(new Date()),
@@ -133,6 +352,7 @@ class DataAuthSDK {
       const errorInfo = this.handleError(error, requestId, bizSerial);
       this.recordCallSummary({
         bizSerial,
+        requestId,
         productCode: params.productCode,
         authId: '',
         invokeTime: formatDate(new Date()),
@@ -211,33 +431,24 @@ class DataAuthSDK {
       }
 
       if (isExpired(result.expireTime)) {
-        return {
-          success: false,
-          error: buildError(
-            ErrorCode.AUTH_EXPIRED,
-            '授权已过期，请重新申请',
-            requestId,
-            bizSerial,
-            { expireTime: result.expireTime }
-          )
-        };
-      }
+        this.recordCallSummary({
+          bizSerial,
+          requestId,
+          productCode,
+          authId,
+          invokeTime: formatDate(new Date()),
+          success: true,
+          costTime: Date.now() - startTime,
+          responseCode: ErrorCode.AUTH_EXPIRED,
+          responseMessage: '授权已过期'
+        });
 
-      if (result.remainingQuota <= 0) {
-        return {
-          success: false,
-          error: buildError(
-            ErrorCode.QUOTA_EXCEEDED,
-            '调用额度已用尽，请申请增加额度',
-            requestId,
-            bizSerial,
-            { totalQuota: result.totalQuota, usedQuota: result.usedQuota }
-          )
-        };
+        return { success: true, data: result };
       }
 
       this.recordCallSummary({
         bizSerial,
+        requestId,
         productCode,
         authId,
         invokeTime: formatDate(new Date()),
@@ -251,6 +462,7 @@ class DataAuthSDK {
       const errorInfo = this.handleError(error, requestId, bizSerial);
       this.recordCallSummary({
         bizSerial,
+        requestId,
         productCode,
         authId,
         invokeTime: formatDate(new Date()),
@@ -324,6 +536,7 @@ class DataAuthSDK {
 
       this.recordCallSummary({
         bizSerial,
+        requestId,
         productCode,
         authId,
         invokeTime: formatDate(new Date()),
@@ -337,6 +550,7 @@ class DataAuthSDK {
       const errorInfo = this.handleError(error, requestId, bizSerial);
       this.recordCallSummary({
         bizSerial,
+        requestId,
         productCode,
         authId,
         invokeTime: formatDate(new Date()),
@@ -377,7 +591,10 @@ class DataAuthSDK {
     let valid = true;
     let message = '凭证有效';
 
-    if (record.status === ApprovalStatus.EXPIRED || (record.expireTime && isExpired(record.expireTime))) {
+    if (record.status === ApprovalStatus.REVOKED) {
+      valid = false;
+      message = '授权已被撤销';
+    } else if (record.status === ApprovalStatus.EXPIRED || (record.expireTime && isExpired(record.expireTime))) {
       valid = false;
       record.status = ApprovalStatus.EXPIRED;
       message = '授权已过期，请重新申请';
@@ -405,7 +622,8 @@ class DataAuthSDK {
   async invoke(params: InvokeParams): Promise<SDKResponse<InvokeResult>> {
     const startTime = Date.now();
     const bizSerial = params.bizSerial || generateBizSerial();
-    const requestId = generateRequestId();
+    let requestId = generateRequestId();
+    let retryCount = 0;
 
     try {
       const { valid, missingFields } = validateRequiredParams(
@@ -422,6 +640,39 @@ class DataAuthSDK {
             bizSerial
           )
         };
+      }
+
+      if (configManager.isIdempotentEnabled() && params.bizSerial) {
+        const idempotentRecord = mockStore.getIdempotentRecord(bizSerial);
+        if (idempotentRecord) {
+          const resultRecord = mockStore.getResultRecord(idempotentRecord.requestId);
+          if (resultRecord) {
+            this.recordCallSummary({
+              bizSerial,
+              requestId: idempotentRecord.requestId,
+              productCode: params.productCode,
+              authId: params.authId,
+              invokeTime: formatDate(new Date()),
+              success: true,
+              costTime: Date.now() - startTime,
+              responseCode: ErrorCode.IDEMPOTENT_HIT,
+              responseMessage: '幂等命中，返回历史结果'
+            });
+
+            return {
+              success: true,
+              data: {
+                requestId: idempotentRecord.requestId,
+                bizSerial,
+                data: {
+                  total: resultRecord.total,
+                  requestId: idempotentRecord.requestId
+                },
+                maskedFields: resultRecord.maskedFields
+              }
+            };
+          }
+        }
       }
 
       const credentialResult = await this.validateCredential(params.authId, params.productCode);
@@ -445,12 +696,103 @@ class DataAuthSDK {
       if (!quotaResult.success) {
         return quotaResult as SDKResponse<InvokeResult>;
       }
+      if (quotaResult.data.remainingQuota <= 0) {
+        return {
+          success: false,
+          error: buildError(
+            ErrorCode.QUOTA_EXCEEDED,
+            '调用额度已用尽，请申请增加额度',
+            requestId,
+            bizSerial,
+            {
+              totalQuota: quotaResult.data.totalQuota,
+              usedQuota: quotaResult.data.usedQuota,
+              remainingQuota: 0
+            }
+          )
+        };
+      }
 
       const mode = configManager.getMode();
       let result: InvokeResult;
 
       if (mode === RunMode.REAL) {
-        result = await this.realRequest<InvokeResult>(
+        result = await this.invokeWithRetry(
+          params,
+          requestId,
+          bizSerial
+        );
+      } else {
+        result = await this.mockInvoke(params, requestId, bizSerial);
+      }
+
+      if (configManager.isIdempotentEnabled() && params.bizSerial) {
+        const idempotentConfig = configManager.getIdempotentConfig();
+        const expireAtMs = Date.now() + (idempotentConfig.expireSeconds || 86400) * 1000;
+        mockStore.setIdempotentRecord(bizSerial, {
+          requestId: result.requestId,
+          productCode: params.productCode,
+          authId: params.authId,
+          expireAt: expireAtMs
+        });
+      }
+
+      this.recordCallSummary({
+        bizSerial,
+        requestId: result.requestId,
+        productCode: params.productCode,
+        authId: params.authId,
+        invokeTime: formatDate(new Date()),
+        success: true,
+        costTime: Date.now() - startTime,
+        responseCode: ErrorCode.SUCCESS,
+        retryCount
+      });
+
+      return { success: true, data: result };
+    } catch (error) {
+      const errorInfo = this.handleError(error, requestId, bizSerial);
+      this.recordCallSummary({
+        bizSerial,
+        requestId,
+        productCode: params.productCode,
+        authId: params.authId,
+        invokeTime: formatDate(new Date()),
+        success: false,
+        costTime: Date.now() - startTime,
+        responseCode: errorInfo.code,
+        responseMessage: errorInfo.message,
+        retryCount
+      });
+      return { success: false, error: errorInfo };
+    }
+  }
+
+  private async invokeWithRetry(
+    params: InvokeParams,
+    requestId: string,
+    bizSerial: string
+  ): Promise<InvokeResult> {
+    const retryConfig = configManager.getRetryConfig();
+    const maxRetries = retryConfig.maxRetries || 0;
+    const retryDelayMs = retryConfig.retryDelayMs || 1000;
+    const retryableErrorCodes = retryConfig.retryableErrorCodes || [];
+
+    let lastError: unknown;
+    let quotaConsumed = false;
+
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      try {
+        if (attempt > 0) {
+          await sleep(retryDelayMs * attempt);
+        }
+
+        if (!quotaConsumed) {
+          mockStore.consumeQuota(params.authId, 1);
+          quotaConsumed = true;
+        }
+
+        const result = await this.realRequest<InvokeResult>(
           '/api/invoke',
           {
             method: 'POST',
@@ -463,35 +805,27 @@ class DataAuthSDK {
           requestId,
           bizSerial
         );
-      } else {
-        result = await this.mockInvoke(params, requestId, bizSerial);
+
+        return result;
+      } catch (error) {
+        lastError = error;
+        const errorInfo = this.handleError(error, requestId, bizSerial);
+
+        if (attempt === maxRetries) {
+          break;
+        }
+
+        if (!retryableErrorCodes.includes(errorInfo.code)) {
+          break;
+        }
       }
-
-      this.recordCallSummary({
-        bizSerial,
-        productCode: params.productCode,
-        authId: params.authId,
-        invokeTime: formatDate(new Date()),
-        success: true,
-        costTime: Date.now() - startTime,
-        responseCode: ErrorCode.SUCCESS
-      });
-
-      return { success: true, data: result };
-    } catch (error) {
-      const errorInfo = this.handleError(error, requestId, bizSerial);
-      this.recordCallSummary({
-        bizSerial,
-        productCode: params.productCode,
-        authId: params.authId,
-        invokeTime: formatDate(new Date()),
-        success: false,
-        costTime: Date.now() - startTime,
-        responseCode: errorInfo.code,
-        responseMessage: errorInfo.message
-      });
-      return { success: false, error: errorInfo };
     }
+
+    if (quotaConsumed && lastError) {
+      mockStore.getAuthRecord(params.authId);
+    }
+
+    throw lastError;
   }
 
   private async mockInvoke(
@@ -500,7 +834,7 @@ class DataAuthSDK {
     bizSerial: string
   ): Promise<InvokeResult> {
     const mockConfig = configManager.getMockConfig();
-    await new Promise(resolve => setTimeout(resolve, mockConfig.mockDelayMs || 100));
+    await sleep(mockConfig.mockDelayMs || 100);
 
     if (!mockStore.consumeQuota(params.authId, 1)) {
       throw new Error('调用额度不足');
@@ -597,6 +931,7 @@ class DataAuthSDK {
 
       this.recordCallSummary({
         bizSerial,
+        requestId,
         productCode: '',
         authId: '',
         invokeTime: formatDate(new Date()),
@@ -610,6 +945,7 @@ class DataAuthSDK {
       const errorInfo = this.handleError(error, requestId, bizSerial);
       this.recordCallSummary({
         bizSerial,
+        requestId,
         productCode: '',
         authId: '',
         invokeTime: formatDate(new Date()),
@@ -628,11 +964,33 @@ class DataAuthSDK {
     pageSize: number
   ): Promise<PaginatedResult> {
     const mockConfig = configManager.getMockConfig();
-    await new Promise(resolve => setTimeout(resolve, mockConfig.mockDelayMs || 100));
+    await sleep(mockConfig.mockDelayMs || 100);
+
+    const resultRecord = mockStore.getResultRecord(params.requestId);
+    if (!resultRecord) {
+      const fieldConfig = mockStore.getProductFieldConfig('');
+      const maskedFields = fieldConfig?.maskedFields || [];
+
+      return {
+        list: [],
+        total: 0,
+        page,
+        pageSize,
+        totalPages: 0,
+        maskedFields
+      };
+    }
 
     const paginatedData = mockStore.getPaginatedResult(params.requestId, page, pageSize);
     if (!paginatedData) {
-      throw new Error(`未找到 requestId 对应的结果记录: ${params.requestId}`);
+      return {
+        list: [],
+        total: 0,
+        page,
+        pageSize,
+        totalPages: 0,
+        maskedFields: resultRecord.maskedFields
+      };
     }
 
     return {

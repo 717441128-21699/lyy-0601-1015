@@ -1,4 +1,4 @@
-import { SDKConfig, RunMode, MockConfig } from './types';
+import { SDKConfig, RunMode, MockConfig, RetryConfig, IdempotentConfig, ErrorCode } from './types';
 
 class ConfigManager {
   private config: SDKConfig | null = null;
@@ -21,6 +21,22 @@ class ConfigManager {
       mockDelayMs: 100
     };
 
+    const defaultRetryConfig: RetryConfig = {
+      maxRetries: 3,
+      retryDelayMs: 1000,
+      retryableStatusCodes: [500, 502, 503, 504],
+      retryableErrorCodes: [
+        ErrorCode.NETWORK_ERROR,
+        ErrorCode.TIMEOUT_ERROR,
+        ErrorCode.HTTP_ERROR
+      ]
+    };
+
+    const defaultIdempotentConfig: IdempotentConfig = {
+      enabled: true,
+      expireSeconds: 24 * 60 * 60
+    };
+
     this.config = {
       timeout: 30000,
       debug: false,
@@ -29,6 +45,14 @@ class ConfigManager {
       mockConfig: {
         ...defaultMockConfig,
         ...config.mockConfig
+      },
+      retryConfig: {
+        ...defaultRetryConfig,
+        ...config.retryConfig
+      },
+      idempotentConfig: {
+        ...defaultIdempotentConfig,
+        ...config.idempotentConfig
       }
     };
   }
@@ -55,6 +79,21 @@ class ConfigManager {
     return config.mockConfig || {};
   }
 
+  getRetryConfig(): RetryConfig {
+    const config = this.getConfig();
+    return config.retryConfig || {};
+  }
+
+  getIdempotentConfig(): IdempotentConfig {
+    const config = this.getConfig();
+    return config.idempotentConfig || {};
+  }
+
+  isIdempotentEnabled(): boolean {
+    const config = this.getIdempotentConfig();
+    return config.enabled !== false;
+  }
+
   update(config: Partial<SDKConfig>): void {
     if (this.config) {
       this.config = {
@@ -63,6 +102,14 @@ class ConfigManager {
         mockConfig: {
           ...this.config.mockConfig,
           ...config.mockConfig
+        },
+        retryConfig: {
+          ...this.config.retryConfig,
+          ...config.retryConfig
+        },
+        idempotentConfig: {
+          ...this.config.idempotentConfig,
+          ...config.idempotentConfig
         }
       };
     }
